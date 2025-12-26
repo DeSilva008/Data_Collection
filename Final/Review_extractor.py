@@ -18,25 +18,38 @@ def extract_data_from_file(file_path):
         except:
             return None
 
-    # --- 1. USER METADATA (Common to all reviews in this file) ---
-    name_match = re.search(r'^#\s+(.*)', content, re.MULTILINE)
-    display_name = name_match.group(1).strip() if name_match else "Unknown"
-
+    # --- 1. USER METADATA ---
+    
+    # A. Extract Handle 
+    # FIX: Added '\)' to the exclusion list [^...] so it stops BEFORE the closing bracket.
     handle = "Unknown"
-    if name_match:
-        start_pos = name_match.end()
-        chunk = content[start_pos:start_pos+100]
-        lines = [line.strip() for line in chunk.split('\n') if line.strip()]
-        if lines:
-            handle = lines[0]
+    # Matches: tripadvisor.com/Profile/UserHandle) -> captures "UserHandle"
+    handle_match = re.search(r'tripadvisor\.com/Profile/([^/?#\s"\)]+)', content, re.IGNORECASE)
+    if handle_match:
+        handle = handle_match.group(1).strip()
 
+    # B. Extract Display Name
+    display_name = "Unknown"
+    # Pattern 1: Look for [Name](link) wrote a review
+    name_match = re.search(r'\[([^]]+?)\]\(http.*?Profile/.*?\)\s+wrote a review', content)
+    
+    if name_match:
+        display_name = name_match.group(1).strip()
+    else:
+        # Fallback: Try to find the name in the "Intro" section pattern if the above fails
+        # Matches: "Intro\n\nLocation\nJoined in...\n\n[Display Name]"
+        intro_match = re.search(r'Joined in.*?\n\n\[(.*?)\]', content, re.DOTALL)
+        if intro_match:
+             display_name = intro_match.group(1).strip()
+
+    # C. Other Metadata
     join_match = re.search(r'Joined in ([A-Za-z]{3} \d{4})', content)
     join_date = join_match.group(1) if join_match else "N/A"
 
     contrib_match = re.search(r'Contributions\s*\[([\d,]+)\]', content)
     contributions = contrib_match.group(1).replace(',', '') if contrib_match else "0"
 
-    # Initialize the Single Row Record
+    # Initialize Record
     user_record = {
         'Source File': os.path.basename(file_path),
         'User Display Name': display_name,
@@ -46,9 +59,8 @@ def extract_data_from_file(file_path):
     }
 
     # --- 2. REVIEW EXTRACTION LOOP ---
-    # Regex for Review Block
     review_pattern = re.compile(
-        r'\['                                      
+        r'\['                                  
         r'(\d+(?:\.\d+)?) of 5 bubbles'             # Group 1: Rating
         r'\s*\\\s*'                                 
         r'(.*?)'                                    # Group 2: Title
@@ -64,9 +76,8 @@ def extract_data_from_file(file_path):
     matches = list(review_pattern.finditer(content))
 
     # Loop exactly MAX_REVIEWS times (e.g., 5)
-    # If a user has fewer reviews, we leave the columns empty
     for i in range(MAX_REVIEWS):
-        prefix = f"Review_{i+1}" # e.g., "Review_1", "Review_2"
+        prefix = f"Review_{i+1}" 
         
         if i < len(matches):
             match = matches[i]
@@ -75,7 +86,8 @@ def extract_data_from_file(file_path):
             # --- A. URL LOOKBACK ---
             review_url = "N/A"
             review_start_index = match.start()
-            pre_review_chunk = content[max(0, review_start_index-500):review_start_index]
+            # Look backwards from the review start to find the nearest "ShowUserReviews" link
+            pre_review_chunk = content[max(0, review_start_index-1000):review_start_index]
             link_matches = list(re.finditer(r'\((http.*?ShowUserReviews.*?)\)', pre_review_chunk))
             if link_matches:
                 review_url = link_matches[-1].group(1)
@@ -89,7 +101,7 @@ def extract_data_from_file(file_path):
             search_start = match.end()
             post_review_chunk = content[search_start:search_start+2000]
             
-            # Regex: [Name \ Rating \ ... \ (Count) \ Location]
+            # Regex to find hotel details immediately following a review
             hotel_match = re.search(
                 r'\n\[(.*?)\s*\\\s*(\d+\.?\d*).*?\(([\d,]+)\)\s*\\\s*(.*?)\]', 
                 post_review_chunk, 
@@ -105,7 +117,7 @@ def extract_data_from_file(file_path):
                 hotel_location = hotel_match.group(4).strip()
                 hotel_block_end_relative = hotel_match.end()
             else:
-                # Fallback for link format
+                # Fallback: look for a simple link to a hotel review page if the full block isn't there
                 link_match = re.search(r'\[(.*?)\]\(http.*?Hotel_Review.*?\)', post_review_chunk)
                 if link_match:
                     target_hotel = link_match.group(1).strip()
@@ -114,7 +126,7 @@ def extract_data_from_file(file_path):
             # --- C. HELPFUL VOTES ---
             helpful_votes = "0"
             if hotel_block_end_relative > 0:
-                vote_search_area = post_review_chunk[hotel_block_end_relative : hotel_block_end_relative+300]
+                vote_search_area = post_review_chunk[hotel_block_end_relative : hotel_block_end_relative+500]
                 vote_match = re.search(r'(\d+)\s+Helpful vote', vote_search_area, re.IGNORECASE)
                 if vote_match:
                     helpful_votes = vote_match.group(1)
@@ -133,10 +145,10 @@ def extract_data_from_file(file_path):
             user_record[f"{prefix}_Helpful_Votes"] = helpful_votes
             user_record[f"{prefix}_Title"] = title.replace('\n', ' ').strip()
             user_record[f"{prefix}_Text"] = text.replace('\n', ' ').strip()
-            user_record[f"{prefix}_URL"] = review_url  # <--- URL IS LAST
+            user_record[f"{prefix}_URL"] = review_url 
             
         else:
-            # If user has fewer than 5 reviews, fill remaining columns with empty strings
+            # Empty columns if fewer than 5 reviews
             user_record[f"{prefix}_Target_Hotel"] = ""
             user_record[f"{prefix}_Location"] = ""
             user_record[f"{prefix}_Hotel_Rating"] = ""
@@ -171,10 +183,8 @@ def main():
         df = pd.DataFrame(all_records)
         
         # --- DEFINE COLUMN ORDER ---
-        # 1. User Metadata
         cols = ['Source File', 'User Display Name', 'Username/Handle', 'Join Date', 'Total Contributions']
         
-        # 2. Add columns for Review 1 to 5
         for i in range(1, MAX_REVIEWS + 1):
             p = f"Review_{i}"
             cols.extend([
@@ -187,11 +197,9 @@ def main():
                 f"{p}_Helpful_Votes",
                 f"{p}_Title",
                 f"{p}_Text",
-                f"{p}_URL"  # <--- Ensured URL is last in the block
+                f"{p}_URL"
             ])
             
-        # Reorder DataFrame
-        # Only use columns that actually exist (just in case)
         final_cols = [c for c in cols if c in df.columns]
         df = df[final_cols]
         
