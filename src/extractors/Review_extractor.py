@@ -4,7 +4,7 @@ import pandas as pd
 
 # --- CONFIGURATION ---
 INPUT_FOLDER = 'input_files'
-OUTPUT_FILE = 'Extracted_Reviews_Wide_Format.xlsx'
+OUTPUT_FILE = '18. Extracted_Reviews_Wide_Format.xlsx'
 MAX_REVIEWS = 5
 
 def extract_data_from_file(file_path):
